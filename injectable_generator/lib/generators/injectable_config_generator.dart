@@ -22,40 +22,30 @@ import 'package:injectable_generator/utils.dart';
 
 class InjectableConfigGenerator extends GeneratorForAnnotation<InjectableInit> {
   @override
-  dynamic generateForAnnotatedElement(
-      Element2 element, ConstantReader annotation, BuildStep buildStep) async {
-    final generateForDir = annotation
-        .read('generateForDir')
-        .listValue
-        .map((e) => e.toStringValue());
+  dynamic generateForAnnotatedElement(Element2 element, ConstantReader annotation, BuildStep buildStep) async {
+    final generateForDir = annotation.read('generateForDir').listValue.map((e) => e.toStringValue());
 
     final usesNullSafety = annotation.read('usesNullSafety').boolValue;
     final isMicroPackage = annotation.read('_isMicroPackage').boolValue;
-    final usesConstructorCallback =
-        annotation.read('usesConstructorCallback').boolValue;
-    final throwOnMissingDependencies =
-        annotation.read('throwOnMissingDependencies').boolValue;
+    final usesConstructorCallback = annotation.read('usesConstructorCallback').boolValue;
+    final throwOnMissingDependencies = annotation.read('throwOnMissingDependencies').boolValue;
     final targetFile = element.firstFragment.libraryFragment?.source.uri;
-    final preferRelativeImports =
-        annotation.read("preferRelativeImports").boolValue;
-    final generateForEnvironments = annotation
-        .read('generateForEnvironments')
-        .setValue
-        .map((e) => e.getField('name')?.toStringValue());
+    final preferRelativeImports = annotation.read("preferRelativeImports").boolValue;
+    final generateForEnvironments = annotation.read('generateForEnvironments').setValue.map((e) => e.getField('name')?.toStringValue());
 
-    final includeMicroPackages =
-        annotation.read("includeMicroPackages").boolValue;
+    final includeMicroPackages = annotation.read("includeMicroPackages").boolValue;
 
     final rootDir = annotation.peek('rootDir')?.stringValue;
 
-    final dirPattern = generateForDir.length > 1
-        ? '{${generateForDir.join(',')}}'
-        : '${generateForDir.first}';
+    final dirPattern = generateForDir.length > 1 ? '{${generateForDir.join(',')}}' : '${generateForDir.first}';
 
     final injectableConfigFiles = Glob("$dirPattern/**.injectable.json");
 
+    final assetIds = await buildStep.findAssets(injectableConfigFiles).toList();
+    assetIds.sortBy((e) => e.path);
+
     final jsonData = <Map>[];
-    await for (final id in buildStep.findAssets(injectableConfigFiles)) {
+    for (final id in assetIds) {
       final json = jsonDecode(await buildStep.readAsString(id));
       jsonData.addAll([...json]);
     }
@@ -68,36 +58,20 @@ class InjectableConfigGenerator extends GeneratorForAnnotation<InjectableInit> {
     final initializerName = annotation.read('initializerName').stringValue;
     final asExtension = annotation.read('asExtension').boolValue;
 
-    final typeResolver =
-        ImportableTypeResolverImpl(await buildStep.resolver.libraries.toList());
+    final typeResolver = ImportableTypeResolverImpl(await buildStep.resolver.libraries.toList());
 
-    final ignoredTypes =
-        annotation.read('ignoreUnregisteredTypes').listValue.map(
-              (e) => typeResolver.resolveType(e.toTypeValue()!),
-            );
+    final ignoredTypes = annotation.read('ignoreUnregisteredTypes').listValue.map((e) => typeResolver.resolveType(e.toTypeValue()!));
 
-    final microPackageModulesBefore = _getMicroPackageModules(
-      annotation.peek('externalPackageModulesBefore'),
-      typeResolver,
-    );
+    final microPackageModulesBefore = _getMicroPackageModules(annotation.peek('externalPackageModulesBefore'), typeResolver);
 
     // remove after deprecation period
     if (microPackageModulesBefore.isEmpty) {
-      microPackageModulesBefore.addAll(
-        _getMicroPackageModulesMapped(
-          annotation.peek('externalPackageModules'),
-          typeResolver,
-        ),
-      );
+      microPackageModulesBefore.addAll(_getMicroPackageModulesMapped(annotation.peek('externalPackageModules'), typeResolver));
     }
 
-    final microPackageModulesAfter = _getMicroPackageModules(
-      annotation.peek('externalPackageModulesAfter'),
-      typeResolver,
-    );
+    final microPackageModulesAfter = _getMicroPackageModules(annotation.peek('externalPackageModulesAfter'), typeResolver);
 
-    final microPackagesModules =
-        microPackageModulesBefore.union(microPackageModulesAfter);
+    final microPackagesModules = microPackageModulesBefore.union(microPackageModulesAfter);
     if (!isMicroPackage && includeMicroPackages) {
       final glob = Glob('**.module.dart', recursive: true);
       final filesStream = glob.list(root: rootDir);
@@ -107,14 +81,8 @@ class InjectableConfigGenerator extends GeneratorForAnnotation<InjectableInit> {
         if (commentAnnotation.contains('@GeneratedMicroModule')) {
           final segments = commentAnnotation.split(';');
           if (segments.length == 3) {
-            final externalModule = ExternalModuleConfig(
-              ImportableType(
-                name: segments[1],
-                import: segments[2],
-              ),
-            );
-            if (!microPackagesModules
-                .any((e) => externalModule.module == e.module)) {
+            final externalModule = ExternalModuleConfig(ImportableType(name: segments[1], import: segments[2]));
+            if (!microPackagesModules.any((e) => externalModule.module == e.module)) {
               microPackageModulesBefore.add(externalModule);
             }
           }
@@ -133,18 +101,11 @@ class InjectableConfigGenerator extends GeneratorForAnnotation<InjectableInit> {
     // we want to ignore unregistered types in microPackages
     // because the micro module should handle them
     for (final pckModule in microPackagesModules) {
-      final packageName =
-          Uri.parse(pckModule.module.import!).pathSegments.first;
+      final packageName = Uri.parse(pckModule.module.import!).pathSegments.first;
       ignoreTypesInPackages.add(packageName);
     }
 
-    _reportMissingDependencies(
-      deps,
-      ignoredTypes,
-      ignoreTypesInPackages,
-      targetFile,
-      throwOnMissingDependencies,
-    );
+    _reportMissingDependencies(deps, ignoredTypes, ignoreTypesInPackages, targetFile, throwOnMissingDependencies);
     _validateDuplicateDependencies(deps);
 
     /// don't allow registering of the same dependency with both async and sync factories
@@ -159,87 +120,56 @@ class InjectableConfigGenerator extends GeneratorForAnnotation<InjectableInit> {
     }
     final filteredDeps = generateForEnvironments.isEmpty
         ? deps
-        : deps
-            .where((element) =>
-                element.environments.isEmpty ||
-                element.environments
-                    .any((e) => generateForEnvironments.contains(e)))
-            .toList();
+        : deps.where((element) => element.environments.isEmpty || element.environments.any((e) => generateForEnvironments.contains(e))).toList();
     final generator = LibraryGenerator(
       dependencies: List.of(filteredDeps),
       targetFile: preferRelativeImports ? targetFile : null,
       initializerName: initializerName,
       asExtension: asExtension,
-      microPackageName:
-          isMicroPackage ? buildStep.inputId.package.pascalCase : null,
+      microPackageName: isMicroPackage ? buildStep.inputId.package.pascalCase : null,
       microPackagesModulesBefore: microPackageModulesBefore,
       microPackagesModulesAfter: microPackageModulesAfter,
       usesConstructorCallback: usesConstructorCallback,
     );
 
     final generatedLib = generator.generate();
-    final emitter = DartEmitter(
-      allocator: _HashedAllocator(),
-      orderDirectives: true,
-      useNullSafetySyntax: usesNullSafety,
-    );
+    final emitter = DartEmitter(allocator: _HashedAllocator(), orderDirectives: true, useNullSafetySyntax: usesNullSafety);
 
-    final output = DartFormatter(
-      languageVersion: DartFormatter.latestShortStyleLanguageVersion,
-    ).format(generatedLib.accept(emitter).toString());
+    final output = DartFormatter(languageVersion: DartFormatter.latestShortStyleLanguageVersion).format(generatedLib.accept(emitter).toString());
 
     if (isMicroPackage) {
       final outputId = buildStep.inputId.changeExtension('.module.dart');
       return buildStep.writeAsString(
         outputId,
-        [
-          '//@GeneratedMicroModule;${capitalize(buildStep.inputId.package.pascalCase)}PackageModule;${outputId.uri}',
-          defaultFileHeader,
-          output,
-        ].join('\n'),
+        ['//@GeneratedMicroModule;${capitalize(buildStep.inputId.package.pascalCase)}PackageModule;${outputId.uri}', defaultFileHeader, output].join('\n'),
       );
     }
     return output;
   }
 
-  Set<ExternalModuleConfig> _getMicroPackageModules(
-    ConstantReader? constList,
-    ImportableTypeResolverImpl typeResolver,
-  ) {
-    return constList?.listValue.map(
-          (e) {
-            final reader = ConstantReader(e);
-            final typeValue = reader.read('module').typeValue;
-            final scope = reader.peek('scope')?.stringValue;
-            throwIf(
-              typeValue.element3 is! ClassElement2 ||
-                  !TypeChecker.fromRuntime(MicroPackageModule)
-                      .isSuperOf(typeValue.element3!),
-              'ExternalPackageModule must be a class that extends MicroPackageModule',
-            );
-            return ExternalModuleConfig(
-                typeResolver.resolveType(typeValue), scope);
-          },
-        ).toSet() ??
+  Set<ExternalModuleConfig> _getMicroPackageModules(ConstantReader? constList, ImportableTypeResolverImpl typeResolver) {
+    return constList?.listValue.map((e) {
+          final reader = ConstantReader(e);
+          final typeValue = reader.read('module').typeValue;
+          final scope = reader.peek('scope')?.stringValue;
+          throwIf(
+            typeValue.element3 is! ClassElement2 || !TypeChecker.fromRuntime(MicroPackageModule).isSuperOf(typeValue.element3!),
+            'ExternalPackageModule must be a class that extends MicroPackageModule',
+          );
+          return ExternalModuleConfig(typeResolver.resolveType(typeValue), scope);
+        }).toSet() ??
         <ExternalModuleConfig>{};
   }
 
-  Set<ExternalModuleConfig> _getMicroPackageModulesMapped(
-    ConstantReader? constList,
-    ImportableTypeResolverImpl typeResolver,
-  ) {
-    return constList?.listValue.map(
-          (e) {
-            final typeValue = e.toTypeValue()!;
-            throwIf(
-              typeValue.element3 is! ClassElement2 ||
-                  !TypeChecker.fromRuntime(MicroPackageModule)
-                      .isSuperOf(typeValue.element3!),
-              'ExternalPackageModule must be a class that extends MicroPackageModule',
-            );
-            return ExternalModuleConfig(typeResolver.resolveType(typeValue));
-          },
-        ).toSet() ??
+  Set<ExternalModuleConfig> _getMicroPackageModulesMapped(ConstantReader? constList, ImportableTypeResolverImpl typeResolver) {
+    return constList?.listValue.map((e) {
+          final typeValue = e.toTypeValue()!;
+          throwIf(
+            typeValue.element3 is! ClassElement2 || !TypeChecker.fromRuntime(MicroPackageModule).isSuperOf(typeValue.element3!),
+            'ExternalPackageModule must be a class that extends MicroPackageModule',
+          );
+          return ExternalModuleConfig(typeResolver.resolveType(typeValue));
+        }).toSet() ??
         <ExternalModuleConfig>{};
   }
 
@@ -252,29 +182,20 @@ class InjectableConfigGenerator extends GeneratorForAnnotation<InjectableInit> {
   ) {
     final messages = [];
     for (final dep in deps) {
-      for (var iDep in dep.dependencies.where(
-          (d) => !d.isFactoryParam && d.instanceName != kEnvironmentsName)) {
+      for (var iDep in dep.dependencies.where((d) => !d.isFactoryParam && d.instanceName != kEnvironmentsName)) {
         if ((ignoredTypes.contains(iDep.type) ||
-            (iDep.type.import == null ||
-                ignoredTypesInPackages.any(
-                  (type) => iDep.type.import!.startsWith('package:$type'),
-                )))) {
+            (iDep.type.import == null || ignoredTypesInPackages.any((type) => iDep.type.import!.startsWith('package:$type'))))) {
           continue;
         }
 
         final possibleDeps = lookupPossibleDeps(iDep, deps);
 
         if (possibleDeps.isEmpty) {
-          messages.add(
-              "[${dep.typeImpl}] depends on unregistered type [${iDep.type}] ${iDep.type.import == null ? '' : 'from ${iDep.type.import}'}");
+          messages.add("[${dep.typeImpl}] depends on unregistered type [${iDep.type}] ${iDep.type.import == null ? '' : 'from ${iDep.type.import}'}");
         } else {
-          final availableEnvs = possibleDeps
-              .map((e) => e.environments)
-              .reduce((a, b) => a + b)
-              .toSet();
+          final availableEnvs = possibleDeps.map((e) => e.environments).reduce((a, b) => a + b).toSet();
           if (availableEnvs.isNotEmpty) {
-            final missingEnvs =
-                dep.environments.toSet().difference(availableEnvs);
+            final missingEnvs = dep.environments.toSet().difference(availableEnvs);
             if (missingEnvs.isNotEmpty) {
               messages.add(
                 '[${dep.typeImpl}] ${dep.environments.toSet()} depends on Type [${iDep.type}] ${iDep.type.import == null ? '' : 'from ${iDep.type.import}'} \n which is not available under environment keys $missingEnvs',
@@ -286,33 +207,23 @@ class InjectableConfigGenerator extends GeneratorForAnnotation<InjectableInit> {
     }
 
     if (messages.isNotEmpty) {
-      messages.add(
-          '\nDid you forget to annotate the above class(s) or their implementation with @injectable? \nor add the right environment keys?');
+      messages.add('\nDid you forget to annotate the above class(s) or their implementation with @injectable? \nor add the right environment keys?');
       throwIf(throwOnMissingDependencies, messages.join('\n'));
-      printBoxed(messages.join('\n'),
-          header: "Missing dependencies in ${targetFile?.path}\n");
+      printBoxed(messages.join('\n'), header: "Missing dependencies in ${targetFile?.path}\n");
     }
   }
 
   void _validateDuplicateDependencies(List<DependencyConfig> deps) {
     final validatedDeps = <DependencyConfig>[];
     for (var dep in deps) {
-      var registered = validatedDeps.where(
-        (elm) =>
-            elm.type == dep.type &&
-            elm.instanceName == dep.instanceName &&
-            elm.scope == dep.scope,
-      );
+      var registered = validatedDeps.where((elm) => elm.type == dep.type && elm.instanceName == dep.instanceName && elm.scope == dep.scope);
 
       if (registered.isEmpty) {
         validatedDeps.add(dep);
       } else {
-        Set<String> registeredEnvironments = registered
-            .fold(<String>{}, (prev, elm) => prev..addAll(elm.environments));
+        Set<String> registeredEnvironments = registered.fold(<String>{}, (prev, elm) => prev..addAll(elm.environments));
 
-        if (registeredEnvironments.isEmpty ||
-            dep.environments
-                .any((env) => registeredEnvironments.contains(env))) {
+        if (registeredEnvironments.isEmpty || dep.environments.any((env) => registeredEnvironments.contains(env))) {
           throwBoxed(
             '${dep.typeImpl} [${dep.type}] envs: ${dep.environments}  scope: ${dep.scope} \nis registered more than once under the same environment or in the same scope',
           );
@@ -345,7 +256,5 @@ class _HashedAllocator implements Allocator {
   int _hashedUrl() => _url.hashCode / 1000000 ~/ 1;
 
   @override
-  Iterable<Directive> get imports => _imports.keys.map(
-        (u) => Directive.import(u, as: '_i${_imports[u]}'),
-      );
+  Iterable<Directive> get imports => _imports.keys.map((u) => Directive.import(u, as: '_i${_imports[u]}'));
 }
